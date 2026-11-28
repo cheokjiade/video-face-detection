@@ -1,0 +1,83 @@
+// YuNet (face detector, 2023mar, MIT) + SFace (128-value descriptor, 2021dec, Apache-2.0) from the OpenCV model zoo,
+// run on onnxruntime-web 1.31.1 (MIT): WebGPU, or WASM where WebGPU is missing or fails. Contract: see human.js.
+// GitHub Pages can't send COOP/COEP headers, so the page isn't cross-origin isolated and WASM runs single-threaded.
+import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.webgpu.min.mjs';
+import { decodeYunet, pad32, headAngle, align112, selfCheck } from './face5.js';
+import { cosine } from '../tracker.js';
+
+ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+// yunet_dyn.onnx: the zoo's YuNet with the 640x640 input made H x W, so whole frames go in unscaled (models/README.md).
+const YUNET = new URL('../../models/yunet_dyn.onnx', import.meta.url).href;
+// sface_int8bq.onnx: the zoo's block-quantized SFace (int8 weights, fp32 maths; 10.7 MB instead of 39 MB), fixed to load in
+// onnxruntime (models/README.md). Same separation and speed as fp32 here; the plain int8 model was 20-30x slower.
+const SFACE = new URL('../../models/sface_int8bq.onnx', import.meta.url).href;
+// Faces narrower than this get no descriptor (still tracked by position). In the station clips, strangers' faces of 16 px
+// or more scored at most 0.40-0.6 alike, while smaller faces reached 0.65, as alike as the same person across frames; and
+// each descriptor costs ~13-15 ms on WebGPU, so a crowd of small faces no longer slows every scan. 12 px was tried:
+// fewer mixed-up cards in the street crossing (small faces), but more in the station clip and ~20 ms slower scans.
+const MIN_DESC_W = 20;
+
+let det, rec, ep;
+const s = ms => (ms / 1000).toFixed(1) + ' s';
+async function session(url, eps) {
+  for (const e of eps) try { return [await ort.InferenceSession.create(url, { executionProviders: [e], graphOptimizationLevel: 'all' }), e]; }
+  catch (err) { console.warn(`onnxruntime ${e} failed for ${url.split('/').pop()}: ${err.message}`); }
+  throw new Error('onnxruntime: no backend could load ' + url);
+}
+const forced = new URLSearchParams(location.search).get('backend'); // ?backend=wasm to compare
+
+// Every ORT tensor created or returned is disposed once read (frees GPU buffers for WebGPU outputs).
+async function run(sess, feeds) {
+  const out = await sess.run(feeds), data = {};
+  for (const [k, t] of Object.entries(out)) { data[k] = t.data; t.dispose(); }
+  for (const t of Object.values(feeds)) t.dispose();
+  return data;
+}
+
+function yunetInput(canvas) { // BGR float 0..255, NCHW, padded to a multiple of 32 (outside the canvas reads as 0)
+  const pw = pad32(canvas.width), ph = pad32(canvas.height);
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, pw, ph).data, A = pw * ph, t = new Float32Array(3 * A);
+  for (let i = 0; i < A; i++) { t[i] = d[i * 4 + 2]; t[A + i] = d[i * 4 + 1]; t[2 * A + i] = d[i * 4]; }
+  return { input: new ort.Tensor('float32', t, [1, 3, ph, pw]), pw, ph };
+}
+function sfaceInput(canvas, kps) { // RGB float 0..255, NCHW 112 x 112
+  const d = align112(canvas, kps).getContext('2d').getImageData(0, 0, 112, 112).data, A = 112 * 112, t = new Float32Array(3 * A);
+  for (let i = 0; i < A; i++) { t[i] = d[i * 4]; t[A + i] = d[i * 4 + 1]; t[2 * A + i] = d[i * 4 + 2]; }
+  return new ort.Tensor('float32', t, [1, 3, 112, 112]);
+}
+
+async function detect(canvas, minScore) {
+  const { input, pw, ph } = yunetInput(canvas);
+  const faces = decodeYunet(await run(det, { input }), pw, ph, minScore);
+  for (const f of faces) {
+    Object.assign(f, headAngle(...f.landmarks5.slice(0, 3)));
+    if (f.box[2] >= MIN_DESC_W) f.embedding = (await run(rec, { data: sfaceInput(canvas, f.landmarks5) })).fc1;
+  }
+  return faces;
+}
+
+export default {
+  name: 'YuNet + SFace',
+  boxScale: 1, // YuNet's box is the tight face box the tracker is tuned in
+  // SFace (bake-off, station clips): same person across frames median ~0.7, strangers in one frame p99 0.44-0.48.
+  // veto 0.3: a tracked face is refused only when clearly someone else. reid 0.6: a re-find must look like the same person.
+  // same 0.8: above every stranger pair measured, so a re-find this close skips the runner-up margin.
+  // detect 0.5: the bake-off's floor; at 0.2 YuNet returned ~14 boxes a scan on a one-person clip, mostly not faces.
+  thresholds: { detect: 0.5, veto: 0.3, reid: 0.6, same: 0.8 },
+  async load(onProgress) {
+    selfCheck();
+    const t0 = performance.now(), eps = forced ? [forced] : ['webgpu', 'wasm'];
+    [det, ep] = await session(YUNET, eps);
+    onProgress('Loading SFace (10 MB)…');
+    [rec] = await session(SFACE, [ep]);
+    const t1 = performance.now(), c = Object.assign(document.createElement('canvas'), { width: 320, height: 240 });
+    onProgress('Warming up…');
+    await detect(c, 0.99); // first run compiles shaders / allocates; do it now, not on the first camera scan
+    await run(rec, { data: new ort.Tensor('float32', new Float32Array(3 * 112 * 112), [1, 3, 112, 112]) });
+    return `onnxruntime-web ${ort.env.versions?.web ?? '1.31.1'} (${ep}) · models loaded in ${s(t1 - t0)} · warm-up ${s(performance.now() - t1)}`;
+  },
+  detect,
+  similarity: cosine, // as FaceRecognizerSF's FR_COSINE
+  memory: () => 'n/a (onnxruntime-web reports no buffer stats)',
+  backend: () => ep + (ep === 'wasm' ? ` (${crossOriginIsolated ? 'multi-threaded' : 'single-threaded: page not cross-origin isolated'})` : ''),
+};

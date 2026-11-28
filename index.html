@@ -23,9 +23,9 @@
 <p id="status">Loading models…</p>
 <label>Face library <select id="lib">
   <option value="human">Human (BlazeFace + FaceRes)</option>
-  <option disabled>YuNet + SFace (coming soon)</option>
-  <option disabled>MediaPipe (coming soon)</option>
-  <option disabled>OpenCV.js (coming soon)</option>
+  <option value="yunet">YuNet + SFace (onnxruntime-web)</option>
+  <option value="mediapipe">MediaPipe (detection only)</option>
+  <option value="opencv">OpenCV.js (YuNet + SFace, CPU)</option>
 </select></label>
 <button id="camera" disabled>Start camera</button>
 <select id="cameras" hidden aria-label="Camera"></select>
@@ -54,7 +54,7 @@ const video = $('video');
 
 // One adapter per face library (js/detectors/), imported on demand so only the chosen one downloads.
 // Switching reloads the page with ?lib=, so two libraries never share GPU memory.
-const LIBS = { human: './js/detectors/human.js' };
+const LIBS = Object.fromEntries(['human', 'yunet', 'mediapipe', 'opencv'].map(k => [k, `./js/detectors/${k}.js`]));
 const params = new URLSearchParams(location.search);
 const lib = Object.hasOwn(LIBS, params.get('lib')) ? params.get('lib') : 'human';
 $('lib').value = lib;

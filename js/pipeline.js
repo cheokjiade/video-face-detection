@@ -35,9 +35,10 @@ const keepsView = (sim, n) => sim < det.thresholds.reid && n < MAX_SAMPLES;
 // undetected for up to 2 s at a time at 2 scans/s). reidMinW 0: the bake-off's 24 px floor blocked most re-finds in the
 // street-crossing test (110 cards instead of 35) without fewer mixed-up early/late pairs.
 // Re-find (faces tracking couldn't place) searches all remembered cards (forgetting bounds it) and must beat the runner-up
-// by 0.05, unless near-identical (0.95): once a person had two cards, both scored high and the margin alone blocked every
-// re-find, so each return made yet another card.
-const TRACK = { maxDist: 2, maxGap: 2500, reidMinW: 0, margin: 0.05, sameSim: 0.95 };
+// by 0.05, unless near-identical (det.thresholds.same; FaceRes 0.95): once a person had two cards, both scored high and the
+// margin alone blocked every re-find, so each return made yet another card. Descriptor thresholds live in the adapter;
+// faces without a descriptor (too small, or a library without one) are matched by position only.
+const TRACK = { maxDist: 2, maxGap: 2500, reidMinW: 0, margin: 0.05 };
 
 // Blur score: variance of the Laplacian on a fixed-size grey crop (higher = sharper).
 // Detector confidence stays ~97-100% on blurred faces, so it can't be used for this.
@@ -75,7 +76,7 @@ function snapshot(box) {
 }
 
 // Each crop keeps the descriptor of the face it shows, so a consumer can check early and late are one person.
-const pairSim = k => k.late && det.similarity && k.early.desc ? det.similarity(k.early.desc, k.late.desc) : null;
+const pairSim = k => k.late?.desc && k.early.desc && det.similarity ? det.similarity(k.early.desc, k.late.desc) : null;
 window.pairSim = pairSim;
 
 function addFace(f, tbox, box, score, now) {
@@ -144,7 +145,7 @@ async function scan() {
   frame.width = video.videoWidth; frame.height = video.videoHeight;
   frame.getContext('2d').drawImage(video, 0, 0); // freeze the frame so the crop matches the detection
   const t1 = performance.now();
-  const found = await det.detect(frame, +$('detMin').value); // 0.2 found ~2x the faces of 0.5 in crowd tests, at ~2x the time
+  const found = await det.detect(frame, +$('detMin').value); // Human: 0.2 found ~2x the faces of 0.5 in crowd tests, at ~2x the time
   const t2 = performance.now();
   // The detector occasionally returns two boxes for one face (seen in the Tokyo walk test), which made a
   // duplicate card. Drop any box whose centre lies inside a higher-scoring box.
@@ -154,7 +155,7 @@ async function scan() {
   // Track first (predicted box position vs recently seen cards), then re-find the rest by descriptor, strictly.
   const tboxes = faces.map(f => tight(f.box));
   const got = match(faces.map((f, i) => ({ box: tboxes[i], embedding: f.embedding })), known, now,
-    { ...TRACK, veto: det.thresholds.veto, reidSim: +$('threshold').value, sim: det.similarity });
+    { ...TRACK, veto: det.thresholds.veto, sameSim: det.thresholds.same, reidSim: +$('threshold').value, sim: det.similarity });
   const seen = [], boxes = [];
   for (const [i, f] of faces.entries()) {
     const box = toBox(f.box), sharp = sharpness(frame, box), score = sharp * frontal(f);
@@ -200,9 +201,12 @@ export function start(videoEl) {
 // Takes the loaded adapter; runs the self-check of the matching logic.
 export function init(adapter, loadInfo) {
   det = adapter; perf.loadMs = loadInfo; log(loadInfo);
-  $('threshold').value = det.thresholds.reid;
+  $('threshold').value = det.thresholds.reid ?? '';
+  $('detMin').value = det.thresholds.detect; // detector scores aren't comparable across libraries
+  $('threshold').disabled = !det.similarity; // no descriptor: nothing to re-find with
   trackerSelfCheck();
-  console.assert(keepsView(0.6, 1) && !keepsView(0.9, 1) && !keepsView(0.6, MAX_SAMPLES), 'only new views add a sample');
+  const r = det.thresholds.reid;
+  console.assert(r == null || (keepsView(r - 0.1, 1) && !keepsView(r + 0.1, 1) && !keepsView(r - 0.1, MAX_SAMPLES)), 'only new views add a sample');
   console.assert(frontal({ yaw: 0, pitch: 0 }) === 1 && frontal({ yaw: 60, pitch: 0 }) < 0.01 && Math.abs(frontal({ yaw: 0, pitch: -30 }) - 0.5) < 0.01 && frontal({}) === 0,
     'frontal: 1 facing, 0 at 60° or unknown');
   const t = tight([10, 20, 40, 60], 0.5);

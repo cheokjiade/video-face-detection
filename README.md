@@ -6,9 +6,9 @@ A static page (`index.html` plus a few ES modules in `js/`, no build step). It o
 
 ## How it works
 
-**Structure:** the face library is a plug-in. `index.html` holds the page and the camera, and loads one adapter from `js/detectors/` (only the chosen library is downloaded). `js/pipeline.js` does everything else the same way for every library: matching faces to cards, crop scoring, the log and the Performance panel. `js/tracker.js` is the matching logic. Pick the library with the **Face library** menu or `?lib=human` in the URL; changing it reloads the page, so two libraries never share GPU memory. Only Human is available so far.
+**Structure:** the face library is a plug-in. `index.html` holds the page and the camera, and loads one adapter from `js/detectors/` (only the chosen library is downloaded). `js/pipeline.js` does everything else the same way for every library: matching faces to cards, crop scoring, the log and the Performance panel. `js/tracker.js` is the matching logic. Pick the library with the **Face library** menu or `?lib=human`, `?lib=yunet`, `?lib=mediapipe` or `?lib=opencv` in the URL; changing it reloads the page, so two libraries never share GPU memory. See [Face libraries](#face-libraries) for how they compare.
 
-An adapter is one small object: `name`, `boxScale` (how its boxes compare with a tight face box), `thresholds { veto, reid }` for its descriptor, `load(onProgress)`, `detect(canvas, minScore)` returning `[{ box: [x, y, w, h], score, embedding?, landmarks5?, yaw?, pitch? }]`, `similarity(a, b)` (or `null` without a descriptor), `memory()` and `backend()`.
+An adapter is one small object: `name`, `boxScale` (how its boxes compare with a tight face box), `thresholds { veto, reid, same }` for its descriptor (tracking veto, re-find minimum, and the near-identical score that skips the re-find margin; `null` without a descriptor), `load(onProgress)`, `detect(canvas, minScore)` returning `[{ box: [x, y, w, h], score, embedding?, landmarks5?, yaw?, pitch? }]` (`embedding` may be missing for small faces, which are then matched by position only), `similarity(a, b)` (or `null` without a descriptor), `memory()` and `backend()`.
 
 1. While the camera runs, the page copies the current frame onto a canvas every *N* seconds (0.5 s by default; 0 means as fast as the device can go).
 2. With Human, it runs three models from [`@vladmandic/human`](https://github.com/vladmandic/human) 3.3.6 on that frame:
@@ -37,14 +37,37 @@ An adapter is one small object: `name`, `boxScale` (how its boxes compare with a
      - **Page**: screen refreshes per second. If this drops, the page is janky.
      - **Camera**: the frame rate the camera is delivering.
    - **Last scan split into steps**: copying the frame, running the models, and matching faces.
-   - **Memory**, as the library reports it (with Human: TensorFlow.js memory, tensor count and GPU memory; if this keeps growing, memory is leaking), plus:
+   - **Memory**, as the library reports it, plus the JavaScript heap. Human reports TensorFlow.js memory, tensor count and GPU memory (if this keeps growing, memory is leaking). OpenCV.js reports its WASM heap. onnxruntime-web and MediaPipe report nothing, so they show n/a; use the browser's task manager for those.
      - **JavaScript heap**: Chromium browsers only.
    - **System info**: library, backend, camera resolution, library version, model load time and GPU warm-up time.
 6. Right after loading, the page runs `human.warmup()` once. The GPU compiles its programs on a model's first run, which took about 15 s in testing with face-api, so this keeps the first camera scan from freezing.
 
-**Backend:** Human picks one automatically. It prefers **WebGPU** where the browser supports it, and falls back to WebGL. To force one for comparison, add a URL parameter: `?backend=webgl` or `?backend=webgpu`.
+**Backend:** each library picks one automatically, and the Performance panel shows which:
+- **Human** prefers **WebGPU** and falls back to WebGL (`?backend=webgl` or `?backend=webgpu` to force one).
+- **YuNet + SFace** uses onnxruntime-web's **WebGPU** backend and falls back to WASM (`?backend=wasm` to force it).
+- **MediaPipe** uses its **GPU** delegate (WebGL) and falls back to CPU (`?backend=cpu`).
+- **OpenCV.js** always runs on the **CPU** (WASM).
 
-To run it locally, run `npx serve` and open the localhost URL. The camera needs HTTPS or localhost, so opening the file directly may not work. The models load from the jsDelivr CDN.
+GitHub Pages can't send the COOP/COEP headers that make a page cross-origin isolated, so WASM runs single-threaded there. This only matters for the WASM fallbacks and OpenCV.js.
+
+To run it locally, run `npx serve` and open the localhost URL. The camera needs HTTPS or localhost, so opening the file directly may not work. The libraries load from the jsDelivr CDN at pinned versions. Most models come from CDNs too: Human's from jsDelivr, BlazeFace full-range from Google's MediaPipe storage, and SFace int8 for OpenCV.js from the OpenCV model zoo on Hugging Face (pinned to a commit). Two modified models are stored in [`models/`](models/README.md): YuNet with a free input size, and SFace block-quantized.
+
+## Face libraries
+
+Four libraries plug into the same pipeline and tracker. Pick one with the **Face library** menu or `?lib=`. The numbers come from the same test clips (a busy station platform, a street crossing, a dense masked crowd, and the Tokyo walk), played as a fake camera in Edge on the desktop test PC, 3 minutes each at the default settings.
+
+| Library (`?lib=`) | Download (first load) | Runs on | Strength | Weakness |
+|---|---|---|---|---|
+| **Human** (`human`, default): BlazeFace + FaceMesh + FaceRes | ~11 MB (library 2.1 MB, models 9 MB) | WebGPU, else WebGL | Accurate head angle from the face mesh; fewest mixed-up crops on the street crossing | Misses faces under ~30–40 px: about a third of the faces YuNet finds in the station clip |
+| **YuNet + SFace** (`yunet`), onnxruntime-web | ~40 MB (onnxruntime WASM 28.7 MB, SFace 10.7 MB, YuNet 0.2 MB) | WebGPU, else WASM | Finds the most faces (about 3–4 times Human's in the station clip), including small and turned ones, at ~150 ms a scan for ~10 faces | Small faces (under 20 px) get no descriptor, so in a dense crowd of small faces cards can swap people |
+| **MediaPipe** (`mediapipe`), BlazeFace full-range | ~16 MB (WASM 14.7 MB, model 1.1 MB) | GPU (WebGL), else CPU | Very fast: ~15–20 ms a scan | Detection only (its keypoints are too rough to align a face for a descriptor): no re-find, no veto. Misses faces under ~35 px and fires on posters and signs |
+| **OpenCV.js** (`opencv`): the same YuNet + SFace | ~21 MB (opencv.js 10.4 MB, SFace int8 9.9 MB) | CPU (WASM), single-threaded | Same models and results as YuNet without needing WebGPU | 20–40 times slower than YuNet on WebGPU: ~3.4 s a scan for ~10 faces, ~13 s for ~27 |
+
+**Settings per library:** the adapter sets the defaults that depend on the model. Detector scores aren't comparable across libraries, so "Detect min confidence" starts at 0.2 for Human and 0.5 for the others (at 0.2, YuNet returned many boxes that weren't faces). SFace's descriptor scores run lower than FaceRes's: the same person across consecutive frames scored a median of about 0.7, and strangers in the same frame 0.44–0.48 at the 99th percentile. So YuNet and OpenCV.js use a veto of 0.3, a re-find threshold of 0.6, and accept a re-find without the margin at 0.8. Human keeps 0.65, 0.8 and 0.95. With SFace, judge `pairSim` against those numbers, not Human's 0.8.
+
+**Head angle:** Human gets it from its face mesh. The other libraries estimate it from the eyes and nose tip alone: yaw from how far the nose sits sideways from the point between the eyes, pitch from how far below the eye line it sits compared with a frontal face, both measured in eye distances. It is rough, but good enough to prefer frontal crops.
+
+**SFace model:** the OpenCV model zoo publishes SFace as fp32 (39 MB), int8 (9.9 MB) and block-quantized int8 (10.7 MB). All three separated people equally well in the station clips (same-frame strangers vs the same face in consecutive frames). The fully quantized int8 model ran 20–30 times slower in onnxruntime-web (5.7 s a frame on WebGPU, 3.4 s on WASM, against ~0.17 s). The block-quantized one ran as fast as fp32 on WebGPU (168 vs 191 ms a frame), so YuNet + SFace uses it. OpenCV.js can't read the block-quantized file but runs the int8 one natively, so it uses that.
 
 ## Test results
 
@@ -163,7 +186,7 @@ These tests use public-domain and CC0 images from Wikimedia Commons, fed to Edge
 **Minimum requirements:**
 - **Browser:** a current version of Chrome, Edge, Safari or Firefox with WebGPU or WebGL2. The Performance panel shows the backend; `cpu` will be very slow.
 - **RAM:** about 200–400 MB for the browser tab. 4 GB of system RAM is enough. On phones, close other apps.
-- **Download:** about 9 MB of model files on first load (FaceRes 6.7 MB, FaceMesh 1.5 MB, BlazeFace 0.5 MB), plus the Human library itself. After that the browser caches them.
+- **Download:** with Human, about 9 MB of model files on first load (FaceRes 6.7 MB, FaceMesh 1.5 MB, BlazeFace 0.5 MB), plus the Human library itself. The other libraries need 16–40 MB (see [Face libraries](#face-libraries)). After that the browser caches them.
 - **Camera:** the page asks for 1280px wide. Every scan copies the full frame, so higher resolutions cost more memory and copy time and can stutter on phones.
 - **Long sessions on phones:** the GPU running for a long time causes thermal throttling. Expect scans to get 1.5–2 times slower after a few minutes.
 
@@ -179,6 +202,10 @@ These tests use public-domain and CC0 images from Wikimedia Commons, fed to Edge
 |---|---|---|
 | [`@vladmandic/human`](https://github.com/vladmandic/human) 3.3.6 | MIT | Maintained; last updated Dec 2025. It replaced [`@vladmandic/face-api`](https://github.com/vladmandic/face-api), which was archived in Feb 2025 |
 | TensorFlow.js (bundled inside Human's `dist`) | Apache-2.0 | Keep the NOTICE/license if you redistribute it |
+| [onnxruntime-web](https://github.com/microsoft/onnxruntime) 1.31.1 | MIT | Microsoft. Runs YuNet + SFace |
+| [MediaPipe Tasks Vision](https://github.com/google-ai-edge/mediapipe) 1.2.3 (`@mediapipe/tasks-vision`) | Apache-2.0 | Google |
+| [OpenCV.js](https://github.com/opencv/opencv) 4.10.0 (`@techstark/opencv-js@4.10.0-release.1`, a repackage of the official build) | Apache-2.0 | OpenCV 4.5+ is Apache-2.0 |
+| `js/detectors/face5.js` (YuNet decoding, SFace alignment) | This repository | Re-implements OpenCV's FaceDetectorYN decoding and FaceRecognizerSF alignment; no OpenCV code copied |
 | This repository's own code | **No license chosen yet** | Without a LICENSE file, others may view the code but have no right to reuse it. Add MIT (or similar) if you want that. |
 
 MIT and Apache-2.0 both allow commercial use. Their only real requirement is keeping the copyright and license notices.
@@ -189,6 +216,9 @@ MIT and Apache-2.0 both allow commercial use. Their only real requirement is kee
 |---|---|---|---|
 | BlazeFace (finds faces) | Google MediaPipe | Apache-2.0 | Low |
 | FaceMesh (aligns faces) | Google MediaPipe | Apache-2.0 | Low |
+| YuNet (finds faces; `models/yunet_dyn.onnx`, modified) | [OpenCV model zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), Shiqi Yu et al. | MIT. Trained on WIDER FACE (public web photos, released for research) | Low to medium: permissive weights licence; the training set's terms are research-oriented |
+| SFace (descriptor; `models/sface_int8bq.onnx`, modified, and the zoo's int8 file) | [OpenCV model zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface), Yaoyao Zhong | Apache-2.0. The zoo doesn't say which data these weights were trained on; the SFace paper trains on CASIA-WebFace, VGGFace2 and MS-Celeb-1M, all faces scraped from the web (MS-Celeb-1M was withdrawn by Microsoft) | **Medium**, the same question as FaceRes: permissive licence, scraped training faces |
+| BlazeFace full-range (MediaPipe adapter) | Google MediaPipe | Apache-2.0 | Low |
 | FaceRes (descriptor) | [HSE_FaceRec_tf](https://github.com/av-savchenko/HSE_FaceRec_tf), Higher School of Economics | Repo is Apache-2.0. Identity training used **VGGFace2**: faces scraped from Google Images, and Oxford no longer distributes it. The author's combined age/gender models also used **UTKFace**, which is licensed for non-commercial research only | **Medium.** The code license is permissive, but the training data is scraped faces, and part of it is research-only. Whether dataset terms carry over to trained weights is legally unsettled |
 
 **Compared with face-api:** finding and aligning faces is now clean (Apache-2.0, from Google). The landmark model with unknown training data, and the detector trained on research-use data, are both gone. The remaining question is the descriptor's training data.
