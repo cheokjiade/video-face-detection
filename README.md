@@ -69,6 +69,16 @@ Four libraries plug into the same pipeline and tracker. Pick one with the **Face
 
 **SFace model:** the OpenCV model zoo publishes SFace as fp32 (39 MB), int8 (9.9 MB) and block-quantized int8 (10.7 MB). All three separated people equally well in the station clips (same-frame strangers vs the same face in consecutive frames). The fully quantized int8 model ran 20–30 times slower in onnxruntime-web (5.7 s a frame on WebGPU, 3.4 s on WASM, against ~0.17 s). The block-quantized one ran as fast as fp32 on WebGPU (168 vs 191 ms a frame), so YuNet + SFace uses it. OpenCV.js can't read the block-quantized file but runs the int8 one natively, so it uses that.
 
+## Device benchmark
+
+[`bench.html`](https://cheokjiade.github.io/video-face-detection/bench.html) (linked from the main page as **Device benchmark**) times every face library on the device it is opened on, using the same 39 frames each time: 25 consecutive frames of the Sora Tokyo walk and 14 public-domain or CC0 photos from 1 face to dense crowds ([`bench/media`](bench/media/CREDITS.md), 1280 px wide).
+
+- For each ticked library it measures model load time, the first detection (GPU warm-up), then two passes over all frames: time per frame (detection plus descriptors), faces per frame, and how many cards the real tracker makes. It also records the backend and memory.
+- Each library runs in its own page load (the page reloads itself between libraries), so each starts with a fresh GPU context. A library that fails is reported and skipped.
+- On phones, OpenCV.js runs only the first 8 frames, since it takes seconds per frame there.
+
+**To run it on a phone:** open the link, keep the screen on, press **Run** and wait a few minutes until the report appears. Press **Copy** (if copying is blocked, the report is selected for you to copy) and paste the whole report. It contains the device and GPU details, one line per library and pass (load and warm-up time, ms per frame at the median, 95th percentile and worst, mean faces per frame, cards, backend, memory), ms per frame grouped by the number of faces in the frame, and any errors.
+
 ## Test results
 
 These tests use public-domain and CC0 images from Wikimedia Commons, fed to Edge as a simulated camera (`--use-file-for-fake-video-capture`) on the desktop test PC. Settings are the defaults unless noted.

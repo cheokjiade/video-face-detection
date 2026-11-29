@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device Benchmark</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; background: #111; color: #eee; }
+  a { color: #8cf; }
+  label { margin-right: 1rem; display: inline-block; }
+  button { font-size: 1rem; padding: .4rem 1rem; }
+  #status { color: #6f6; }
+  #report { background: #000; padding: .5rem; font: .75rem/1.35 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h1>Device benchmark</h1>
+<p>Runs each face library over the same 39 frames (1280 px wide), twice, one library per page load, and prints a report to copy. Takes a few minutes; keep the screen on. <a href="./">Back to the camera page</a></p>
+<p id="libs"></p>
+<p><button id="run">Run</button> <span id="phone"></span></p>
+<p id="status" aria-live="polite">Ready.</p>
+<div id="out" hidden>
+  <p><button id="copy">Copy</button> <span id="copied" aria-live="polite"></span></p>
+  <pre id="report"></pre>
+</div>
+<script type="module" src="js/bench.js"></script>
+</body>
+</html>

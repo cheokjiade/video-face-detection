@@ -38,12 +38,12 @@ const keepsView = (sim, n) => sim < det.thresholds.reid && n < MAX_SAMPLES;
 // by 0.05, unless near-identical (det.thresholds.same; FaceRes 0.95): once a person had two cards, both scored high and the
 // margin alone blocked every re-find, so each return made yet another card. Descriptor thresholds live in the adapter;
 // faces without a descriptor (too small, or a library without one) are matched by position only.
-const TRACK = { maxDist: 2, maxGap: 2500, reidMinW: 0, margin: 0.05 };
+export const TRACK = { maxDist: 2, maxGap: 2500, reidMinW: 0, margin: 0.05 };
 
 // Blur score: variance of the Laplacian on a fixed-size grey crop (higher = sharper).
 // Detector confidence stays ~97-100% on blurred faces, so it can't be used for this.
 const sharpCanvas = Object.assign(document.createElement('canvas'), { width: 64, height: 64 });
-function sharpness(source, box) {
+export function sharpness(source, box) {
   const S = 64, ctx = sharpCanvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(source, box.x, box.y, box.width, box.height, 0, 0, S, S);
   const d = ctx.getImageData(0, 0, S, S).data, g = new Float32Array(S * S);
