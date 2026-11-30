@@ -30,6 +30,8 @@
 </select></label>
 <button id="camera" disabled>Start camera</button>
 <select id="cameras" hidden aria-label="Camera"></select>
+<label>Open video file <input id="file" type="file" accept="video/*"></label>
+<button id="export">Export cards</button>
 <label>Scan every <input id="interval" type="number" value="0.5" step="0.1" min="0" style="width:4rem">s (0 = as fast as possible)</label>
 <label>Re-find similarity <input id="threshold" type="number" value="0.8" step="0.05" min="0" max="1" style="width:4rem"></label>
 <label>Detect min confidence <input id="detMin" type="number" value="0.2" step="0.05" min="0.05" max="1" style="width:4rem"></label>
@@ -48,7 +50,7 @@
 <div id="log"></div>
 
 <script type="module">
-import { init, start, log } from './js/pipeline.js';
+import { init, start, log, exportCards } from './js/pipeline.js';
 
 const $ = id => document.getElementById(id);
 const video = $('video');
@@ -81,6 +83,28 @@ async function startCamera(deviceId) {
 }
 $('camera').onclick = () => startCamera();
 $('cameras').onchange = e => startCamera(e.target.value);
+
+// A file plays through the same scan loop. The tracker uses wall-clock time, so keep it at 1x speed.
+let source = 'camera';
+$('file').onchange = e => {
+  const file = e.target.files[0]; if (!file) return;
+  video.srcObject?.getTracks().forEach(tr => tr.stop());
+  if (video.src) URL.revokeObjectURL(video.src);
+  video.srcObject = null; video.src = URL.createObjectURL(file);
+  video.muted = true; video.playbackRate = 1; source = file.name;
+  video.play().catch(e => log('Video error: ' + e.message));
+  log(`Video: ${file.name}`);
+};
+video.onended = () => log(`Video ended: ${source}`);
+video.onerror = () => source !== 'camera' && log(`Video error: can't play ${source} in this browser`);
+
+window.exportCards = () => exportCards(source, lib);
+$('export').onclick = () => {
+  const a = Object.assign(document.createElement('a'), {
+    href: URL.createObjectURL(new Blob([JSON.stringify(window.exportCards())], { type: 'application/json' })),
+    download: `cards-${lib}-${new Date().toISOString().replace(/[:.]/g, '-')}.json` });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
 
 try {
   $('status').textContent = `Loading ${$('lib').selectedOptions[0].text}…`;

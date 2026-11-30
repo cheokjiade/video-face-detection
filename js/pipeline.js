@@ -7,7 +7,8 @@ const frame = document.createElement('canvas');
 frame.getContext('2d', { willReadFrequently: true }); // pixels are read back every scan
 const known = []; // cards still being matched: { id, samples: [], c, v, w, last, score, early, late, first, count, el }
 window.known = known; // early/late crops are read from here (console, tests, a later integration)
-let det, video, total = 0; // total = unique faces ever, including forgotten ones
+let det, video, total = 0, firstScan = null; // total = unique faces ever, including forgotten ones; firstScan in Date ms
+const cards = []; // every card ever made, for export: forgetting and MAX_CARDS drop them from `known` and the page
 
 const MAX_LOG = 500, MAX_CARDS = 200; // keep long runs from growing the page forever
 export const log = msg => {
@@ -79,6 +80,11 @@ function snapshot(box) {
 const pairSim = k => k.late?.desc && k.early.desc && det.similarity ? det.similarity(k.early.desc, k.late.desc) : null;
 window.pairSim = pairSim;
 
+// Times are Date ms, as is t0 (the first scan), so a consumer gets offsets into the video/session as first - t0.
+const exported = k => k.out ?? { id: k.id, first: k.first, last: k.last, count: k.count, pairSim: pairSim(k), early: k.early.url, late: k.late?.url ?? null };
+export const exportCards = (source, lib) =>
+  ({ version: 1, source, lib, exported: new Date().toISOString(), t0: firstScan, cards: cards.map(exported) });
+
 function addFace(f, tbox, box, score, now) {
   const early = { url: snapshot(box), score, desc: f.embedding };
   const face = { id: ++total, samples: f.embedding ? [f.embedding] : [], score, early, late: null, first: now, count: 1, el: document.createElement('div') };
@@ -87,7 +93,7 @@ function addFace(f, tbox, box, score, now) {
   face.el.innerHTML = `<img src="${early.url}" alt="Face ${face.id}"><div><b>#${face.id}</b> <span class="t"></span></div>`;
   $('faces').append(face.el);
   while ($('faces').children.length > MAX_CARDS) $('faces').firstElementChild.remove();
-  known.push(face);
+  known.push(face); cards.push(face);
   $('count').textContent = total;
   return face;
 }
@@ -139,9 +145,12 @@ function drawBoxes(boxes) {
 
 async function scan() {
   const now = Date.now(), t = new Date(now).toLocaleTimeString(), t0 = performance.now();
+  firstScan ??= now;
   const forget = +$('forget').value * 60000; // drop cards not seen for a while: keeps matching fast, frees their samples
-  if (forget) for (let i = known.length; i--;) if (now - known[i].last > forget)
-    Object.assign(known.splice(i, 1)[0], { samples: [], early: null, late: null }); // free them even if something still holds the card
+  if (forget) for (let i = known.length; i--;) if (now - known[i].last > forget) {
+    const k = known.splice(i, 1)[0]; k.out = exported(k); // freeze the export first: pairSim needs the descriptors
+    Object.assign(k, { samples: [], early: null, late: null }); // free them even if something still holds the card
+  }
   frame.width = video.videoWidth; frame.height = video.videoHeight;
   frame.getContext('2d').drawImage(video, 0, 0); // freeze the frame so the crop matches the detection
   const t1 = performance.now();
