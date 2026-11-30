@@ -5,7 +5,7 @@ import { match, move } from './tracker.js';
 import { TRACK, sharpness } from './pipeline.js';
 import { FACES } from '../bench/media/faces/faces.js';
 
-const BENCH_VERSION = '2026-11-30.2'; // bump when the frames or the measurement change, so reports stay comparable
+const BENCH_VERSION = '2026-11-30.3'; // bump when the frames or the measurement change, so reports stay comparable
 // An entry may carry adapter URL options after '?': 'yunet?maxside=1280' is yunet with frames shrunk to 1280 px.
 const LIBS = ['human', 'yunet', 'yunet?maxside=1280', 'mediapipe', 'opencv'];
 const TOKYO = Array.from({ length: 25 }, (_, i) => `tokyo-${String(i).padStart(2, '0')}`); // consecutive, 0.2 s apart
@@ -63,16 +63,23 @@ async function canvasCheck() {
     const i = ((p >> 9) << 3) + ((p % 64) >> 3); // block index: row (p / 64 / 8) * 8 + column (p % 64 / 8)
     if (d[p * 4] !== i * 4 || d[p * 4 + 1] !== 255 - i * 4 || d[p * 4 + 2] !== (i * 37) % 256) off++;
   }
-  const img = new Image(); img.src = 'bench/media/tokyo-00.jpg'; await img.decode();
+  const img = await loadImg('bench/media/tokyo-00.jpg');
   c.width = img.naturalWidth; c.height = img.naturalHeight; g.drawImage(img, 0, 0);
   const j = g.getImageData(0, 0, c.width, c.height).data;
   let h = 2166136261; for (let i = 0; i < j.length; i++) h = Math.imul(h ^ j[i], 16777619); // FNV-1a
   return `pattern ${off ? `NOT exact: ${off} of 4096 pixels altered (readback noise)` : 'exact'} · tokyo-00 hash ${(h >>> 0).toString(16)}`;
 }
 
-function loadImages(names) {
-  return Promise.all(names.map(async n => { const img = new Image(); img.src = `bench/media/${n}.jpg`; await img.decode(); return img; }));
+// img.decode() can reject spuriously in Chrome ("The source image cannot be decoded") when many images decode at once:
+// retry with a fresh Image before giving up.
+async function loadImg(src) {
+  for (let i = 0; ; i++) {
+    const img = new Image(); img.src = src;
+    try { await img.decode(); return img; }
+    catch (e) { if (i === 2) throw new Error(`${src}: ${e.message}`); await new Promise(r => setTimeout(r, 300)); }
+  }
 }
+const loadImages = names => Promise.all(names.map(n => loadImg(`bench/media/${n}.jpg`)));
 
 // The pipeline's matching (pipeline.js scan()) without the DOM: drop doubled boxes, track, re-find, start new cards.
 // Tokyo frames are 200 ms apart (tracked); stills are 3 s apart (beyond TRACK.maxGap, so only a re-find can join them).
