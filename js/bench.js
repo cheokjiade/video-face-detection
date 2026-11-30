@@ -4,7 +4,7 @@
 import { match, move } from './tracker.js';
 import { TRACK, sharpness } from './pipeline.js';
 
-const BENCH_VERSION = '2026-11-29.1'; // bump when the frames or the measurement change, so reports stay comparable
+const BENCH_VERSION = '2026-11-30.1'; // bump when the frames or the measurement change, so reports stay comparable
 const LIBS = ['human', 'yunet', 'mediapipe', 'opencv'];
 const TOKYO = Array.from({ length: 25 }, (_, i) => `tokyo-${String(i).padStart(2, '0')}`); // consecutive, 0.2 s apart
 const STILLS = ['armstrong', 'shanghai', 'crew', 'chinatown', 'cafeteria', 'kowloon', 'crosswalk', 'platform', 'quebec',
@@ -75,7 +75,9 @@ async function runLib(lib, st) {
   const r = { lib, passes: [] };
   st.results[lib] = r; save(st);
   const t0 = performance.now();
-  const det = (await import(`./detectors/${lib}.js`)).default;
+  const at = where => { st.at = where; save(st); }; // last step reached, reported if the tab dies
+  at('loading the library');
+  const det = (await import(`./detectors/${lib.split('@')[0]}.js`)).default; // 'yunet@wasm' = yunet with ?backend=wasm
   r.name = det.name;
   r.summary = await det.load(msg => status(`${lib}: ${msg}`));
   r.loadMs = performance.now() - t0;
@@ -87,6 +89,7 @@ async function runLib(lib, st) {
   const draw = img => { canvas.width = img.naturalWidth; canvas.height = img.naturalHeight; ctx.drawImage(img, 0, 0); };
   const minScore = det.thresholds.detect;
   draw(imgs[0]);
+  at('warm-up');
   let t = performance.now();
   await det.detect(canvas, minScore);
   r.warmMs = performance.now() - t;
@@ -96,6 +99,7 @@ async function runLib(lib, st) {
     for (const [i, img] of imgs.entries()) {
       status(`${lib} pass ${p} frame ${i + 1}/${imgs.length}`);
       draw(img);
+      at(`pass ${p} frame ${i + 1} (${names[i]}, ${canvas.width}x${canvas.height})`);
       t = performance.now();
       const found = await det.detect(canvas, minScore);
       ms.push(performance.now() - t); faces.push(found.length);
@@ -111,7 +115,7 @@ async function runLib(lib, st) {
 }
 
 function next(st) {
-  if (st.queue.length) location.href = `bench.html?lib=${st.queue[0]}&run=1`;
+  if (st.queue.length) location.href = `bench.html?lib=${st.queue[0]}&run=1${st.queue[0].includes('@') ? '&backend=' + st.queue[0].split('@')[1] : ''}`;
   else location.href = 'bench.html?done=1';
 }
 
@@ -189,8 +193,12 @@ const params = new URLSearchParams(location.search), st = load(), lib = params.g
 if (params.get('run') && st && lib === st.queue[0]) {
   $('run').disabled = true;
   if (st.started === lib) { // the page reloaded mid-run: the tab crashed or ran out of memory
-    st.errors.push(`${lib}: page reloaded during the run (crash or out of memory?)`);
-    st.queue.shift(); st.started = null; save(st); next(st);
+    st.errors.push(`${lib}: page reloaded during the run (crash or out of memory?) at ${st.at ?? '?'}`);
+    st.queue.shift(); st.started = null;
+    if (lib === 'yunet') { // retry on the CPU to tell a WebGPU crash from running out of memory
+      st.queue.unshift('yunet@wasm'); st.libs.splice(st.libs.indexOf('yunet') + 1, 0, 'yunet@wasm');
+    }
+    save(st); next(st);
   } else {
     st.started = lib; save(st);
     try { await runLib(lib, st); }
