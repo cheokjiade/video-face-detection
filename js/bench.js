@@ -178,6 +178,7 @@ $('copy').onclick = async () => {
   }
 };
 
+$('ver').textContent = 'v' + BENCH_VERSION;
 $('libs').innerHTML = LIBS.map(l => `<label><input type="checkbox" value="${l}" checked> ${l}</label>`).join(' ');
 $('phone').textContent = isPhone ? `Phone detected: OpenCV.js runs only the first ${PHONE_OPENCV_FRAMES} frames.` : '';
 $('run').onclick = async () => {
