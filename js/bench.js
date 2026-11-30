@@ -3,9 +3,11 @@
 // sessionStorage between loads. Media: bench/media (public domain / CC0, see CREDITS.md).
 import { match, move } from './tracker.js';
 import { TRACK, sharpness } from './pipeline.js';
+import { FACES } from '../bench/media/faces/faces.js';
 
-const BENCH_VERSION = '2026-11-30.1'; // bump when the frames or the measurement change, so reports stay comparable
-const LIBS = ['human', 'yunet', 'mediapipe', 'opencv'];
+const BENCH_VERSION = '2026-11-30.2'; // bump when the frames or the measurement change, so reports stay comparable
+// An entry may carry adapter URL options after '?': 'yunet?maxside=1280' is yunet with frames shrunk to 1280 px.
+const LIBS = ['human', 'yunet', 'yunet?maxside=1280', 'mediapipe', 'opencv'];
 const TOKYO = Array.from({ length: 25 }, (_, i) => `tokyo-${String(i).padStart(2, '0')}`); // consecutive, 0.2 s apart
 const STILLS = ['armstrong', 'shanghai', 'crew', 'chinatown', 'cafeteria', 'kowloon', 'crosswalk', 'platform', 'quebec',
   'vips', 'yenching', 'fudan', 'intersection', 'artemis']; // unrelated photos, 1 face to dense crowds
@@ -13,6 +15,9 @@ const FRAMES = [...TOKYO, ...STILLS];
 const PASSES = 2, PHONE_OPENCV_FRAMES = 8;
 const NEW_MIN = 0.6, MIN_SHARP = 40; // index.html's defaults for "New face min confidence" / "min sharpness"
 const KEY = 'faceBench';
+// Face-count sweep: synthetic scenes with exactly N faces (crops from the frames above) on a grey background.
+const SWEEP_N = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20], SWEEP_R = 5, SWEEP_R_OPENCV = 2;
+const SIZES = [['720p', 2 / 3], ['1080p', 1]]; // 720p is the 1080p scene scaled down
 
 const $ = id => document.getElementById(id);
 const status = msg => $('status').textContent = msg;
@@ -42,7 +47,27 @@ async function deviceInfo() {
     d.webgl = !gl ? 'no WebGL' : gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
     gl?.getExtension('WEBGL_lose_context')?.loseContext(); // don't hold a GPU context while the library runs
   } catch (e) { d.webgl = 'error ' + e.message; }
+  d.canvas = await canvasCheck();
   return d;
+}
+
+// Is canvas readback exact? Fingerprinting protection (Safari 26 by default) adds noise to getImageData, which every
+// library that reads pixels from a canvas sees. A drawn pattern of solid colours must read back unchanged; the hash of a
+// decoded JPEG also differs if the browser decodes JPEGs differently, so only the pattern test is conclusive.
+async function canvasCheck() {
+  const c = Object.assign(document.createElement('canvas'), { width: 64, height: 64 }), g = c.getContext('2d', { willReadFrequently: true });
+  for (let i = 0; i < 64; i++) { g.fillStyle = `rgb(${i * 4},${255 - i * 4},${(i * 37) % 256})`; g.fillRect((i % 8) * 8, (i >> 3) * 8, 8, 8); }
+  const d = g.getImageData(0, 0, 64, 64).data;
+  let off = 0;
+  for (let p = 0; p < 64 * 64; p++) {
+    const i = ((p >> 9) << 3) + ((p % 64) >> 3); // block index: row (p / 64 / 8) * 8 + column (p % 64 / 8)
+    if (d[p * 4] !== i * 4 || d[p * 4 + 1] !== 255 - i * 4 || d[p * 4 + 2] !== (i * 37) % 256) off++;
+  }
+  const img = new Image(); img.src = 'bench/media/tokyo-00.jpg'; await img.decode();
+  c.width = img.naturalWidth; c.height = img.naturalHeight; g.drawImage(img, 0, 0);
+  const j = g.getImageData(0, 0, c.width, c.height).data;
+  let h = 2166136261; for (let i = 0; i < j.length; i++) h = Math.imul(h ^ j[i], 16777619); // FNV-1a
+  return `pattern ${off ? `NOT exact: ${off} of 4096 pixels altered (readback noise)` : 'exact'} · tokyo-00 hash ${(h >>> 0).toString(16)}`;
 }
 
 function loadImages(names) {
@@ -71,29 +96,84 @@ function tracker(det) {
   } };
 }
 
+// Where each face goes in the 1920x1080 scene (seeded, so the same on every device); scene N shows the first N.
+// Face widths 80-140 px; each crop is clipped to a circle that touches no other.
+const LAYOUT = (() => {
+  let s = 20261130; const rnd = () => (s = s * 48271 % 2147483647) / 2147483647; // Park-Miller, exact in doubles
+  const out = [];
+  for (const f of FACES.slice(0, Math.max(...SWEEP_N))) {
+    for (let tries = 0; ; tries++) {
+      if (tries > 10000) throw new Error('sweep layout: no room');
+      const crop = (80 + rnd() * 60) * f.rect[2] / f.face, r = crop * 0.46;
+      const x = r + rnd() * (1920 - 2 * r), y = r + rnd() * (1080 - 2 * r);
+      if (out.every(o => Math.hypot(o.x - x, o.y - y) >= o.r + r)) { out.push({ f, x, y, r, crop }); break; }
+    }
+  }
+  return out;
+})();
+
+function drawScene(ctx, sprite, n, k) {
+  ctx.canvas.width = Math.round(1920 * k); ctx.canvas.height = Math.round(1080 * k);
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  const bg = ctx.createLinearGradient(0, 0, 1920, 1080);
+  bg.addColorStop(0, '#707070'); bg.addColorStop(1, '#909090');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, 1920, 1080);
+  for (const { f, x, y, r, crop } of LAYOUT.slice(0, n)) {
+    ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.clip();
+    ctx.drawImage(sprite, ...f.rect, x - crop / 2, y - crop / 2, crop, crop);
+    ctx.restore();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+async function sweep(lib, det, ctx, sprite, r, at) {
+  const cv = lib === 'opencv', reps = cv ? SWEEP_R_OPENCV : SWEEP_R, minScore = det.thresholds.detect;
+  const ns = SWEEP_N.filter(n => !cv || n <= (isPhone ? 5 : 10));
+  r.sweep = [];
+  for (const [size, k] of cv ? SIZES.slice(0, 1) : SIZES) {
+    drawScene(ctx, sprite, 1, k);
+    at(`sweep ${size} first run`);
+    await det.detect(ctx.canvas, minScore); // a new frame size can compile new GPU kernels: not timed
+    for (const n of ns) {
+      status(`${lib} sweep ${size} N=${n}`);
+      drawScene(ctx, sprite, n, k);
+      at(`sweep ${size} N=${n}`);
+      const ms = [], found = [];
+      for (let i = 0; i < reps; i++) {
+        const t = performance.now();
+        found.push((await det.detect(ctx.canvas, minScore)).length);
+        ms.push(performance.now() - t);
+      }
+      r.sweep.push({ size, n, ms, found });
+      await new Promise(requestAnimationFrame);
+    }
+  }
+}
+
 async function runLib(lib, st) {
   const r = { lib, passes: [] };
   st.results[lib] = r; save(st);
   const t0 = performance.now();
   const at = where => { st.at = where; save(st); }; // last step reached, reported if the tab dies
   at('loading the library');
-  const det = (await import(`./detectors/${lib.split('@')[0]}.js`)).default; // 'yunet@wasm' = yunet with ?backend=wasm
+  const det = (await import(`./detectors/${lib.split('?')[0]}.js`)).default;
   r.name = det.name;
   r.summary = await det.load(msg => status(`${lib}: ${msg}`));
   r.loadMs = performance.now() - t0;
-  let names = FRAMES;
-  if (lib === 'opencv' && isPhone) { names = FRAMES.slice(0, PHONE_OPENCV_FRAMES); r.note = `phone: capped to first ${names.length} frames`; }
+  let names = st.frames === false ? [] : FRAMES; // states saved before the sweep existed have no flags: frames on
+  if (lib === 'opencv' && isPhone) { names = names.slice(0, PHONE_OPENCV_FRAMES); r.note = `phone: frames capped to first ${PHONE_OPENCV_FRAMES}, sweep to N<=5`; }
   status(`${lib}: loading ${names.length} frames…`);
   const imgs = await loadImages(names);
+  const sprite = st.sweep ? (await loadImages(['faces/faces']))[0] : null;
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
   const draw = img => { canvas.width = img.naturalWidth; canvas.height = img.naturalHeight; ctx.drawImage(img, 0, 0); };
   const minScore = det.thresholds.detect;
-  draw(imgs[0]);
+  if (imgs.length) draw(imgs[0]); else drawScene(ctx, sprite, 1, 2 / 3);
   at('warm-up');
   let t = performance.now();
   await det.detect(canvas, minScore);
   r.warmMs = performance.now() - t;
-  for (let p = 1; p <= PASSES; p++) {
+  for (let p = 1; p <= PASSES && imgs.length; p++) {
     const tr = tracker(det), ms = [], faces = [];
     let now = 0, tokyoCards = 0;
     for (const [i, img] of imgs.entries()) {
@@ -111,11 +191,12 @@ async function runLib(lib, st) {
     r.passes.push({ ms, faces, cards: tr.cards.length, tokyoCards, memory: det.memory() ?? 'n/a', heap: heap() });
     save(st);
   }
+  if (sprite) await sweep(lib, det, ctx, sprite, r, at);
   r.backend = det.backend();
 }
 
 function next(st) {
-  if (st.queue.length) location.href = `bench.html?lib=${st.queue[0]}&run=1${st.queue[0].includes('@') ? '&backend=' + st.queue[0].split('@')[1] : ''}`;
+  if (st.queue.length) { const q = st.queue[0].split('?')[1]; location.href = `bench.html?lib=${encodeURIComponent(st.queue[0])}&run=1${q ? '&' + q : ''}`; }
   else location.href = 'bench.html?done=1';
 }
 
@@ -125,24 +206,25 @@ const r0 = n => Math.round(n);
 const BUCKETS = [[0, 2], [3, 5], [6, 10], [11, Infinity]];
 
 export function report(st) {
-  const d = st.device, L = [];
+  const d = st.device, L = [], W = Math.max(9, ...st.libs.map(l => l.length + 1));
   L.push(`Face bench ${BENCH_VERSION} · ${d.date}`);
   L.push(`UA: ${d.ua}`);
   L.push(`Platform: ${d.platform}${d.uaData ? ' · UA-CH: ' + d.uaData : ''}`);
   L.push(`CPU threads ${d.threads} · deviceMemory ${d.deviceMemory}${d.deviceMemory === 'n/a' ? '' : ' GB'} · screen ${d.screen} · touch ${d.touch}${d.phone ? ' (phone)' : ''} · crossOriginIsolated ${d.isolated}`);
   L.push(`WebGPU: ${d.webgpu}`);
   L.push(`WebGL: ${d.webgl}`);
-  L.push(`Frames: ${FRAMES.length} (${TOKYO.length} Tokyo walk + ${STILLS.length} stills), 1280 wide · ${PASSES} passes · ms = detect() incl. descriptors`);
+  L.push(`Canvas readback: ${d.canvas ?? 'n/a'}`);
+  L.push(`Frames: ${FRAMES.length} (${TOKYO.length} Tokyo walk + ${STILLS.length} stills), 1280 wide · ${PASSES} passes · ms = detect() incl. descriptors${st.frames === false ? ' · frame set skipped this run' : ''}`);
   L.push('');
-  L.push('lib       pass  load ms  warm ms  p50  p95   max  faces/fr  cards(tokyo)  backend | memory | JS heap');
+  L.push('lib'.padEnd(W) + 'pass  load ms  warm ms  p50  p95   max  faces/fr  cards(tokyo)  backend | memory | JS heap');
   for (const lib of st.libs) {
     const r = st.results[lib];
     if (!r) continue;
     for (const [i, p] of (r.passes ?? []).entries()) {
       const mean = p.faces.reduce((a, b) => a + b, 0) / p.faces.length;
-      L.push(`${lib.padEnd(9)} ${String(i + 1).padStart(4)}  ${String(r0(r.loadMs)).padStart(7)}  ${String(r0(r.warmMs)).padStart(7)}  ${String(r0(pct(p.ms, 0.5))).padStart(3)}  ${String(r0(pct(p.ms, 0.95))).padStart(4)}  ${String(r0(Math.max(...p.ms))).padStart(4)}  ${mean.toFixed(1).padStart(8)}  ${`${p.cards}(${p.tokyoCards})`.padStart(12)}  ${r.backend ?? '?'} | ${p.memory} | ${p.heap}`);
+      L.push(`${lib.padEnd(W)}${String(i + 1).padStart(4)}  ${String(r0(r.loadMs)).padStart(7)}  ${String(r0(r.warmMs)).padStart(7)}  ${String(r0(pct(p.ms, 0.5))).padStart(3)}  ${String(r0(pct(p.ms, 0.95))).padStart(4)}  ${String(r0(Math.max(...p.ms))).padStart(4)}  ${mean.toFixed(1).padStart(8)}  ${`${p.cards}(${p.tokyoCards})`.padStart(12)}  ${r.backend ?? '?'} | ${p.memory} | ${p.heap}`);
     }
-    if (r.note) L.push(`${lib.padEnd(9)} note: ${r.note}`);
+    if (r.note) L.push(`${lib.padEnd(W)} note: ${r.note}`);
   }
   L.push('');
   L.push('ms/frame by faces in frame (both passes: mean ms, n frames)');
@@ -150,10 +232,23 @@ export function report(st) {
     const ps = st.results[lib]?.passes;
     if (!ps?.length) continue;
     const ms = ps.flatMap(p => p.ms), faces = ps.flatMap(p => p.faces);
-    L.push(`${lib.padEnd(9)} ` + BUCKETS.map(([lo, hi]) => {
+    L.push(`${lib.padEnd(W)} ` + BUCKETS.map(([lo, hi]) => {
       const sel = ms.filter((_, i) => faces[i] >= lo && faces[i] <= hi);
       return `${lo}${hi === Infinity ? '+' : '-' + hi}: ${sel.length ? r0(sel.reduce((a, b) => a + b, 0) / sel.length) + ' ms n' + sel.length : '-'}`;
     }).join(' · '));
+  }
+  const sw = st.libs.flatMap(l => SIZES.map(([size]) => [`${l} @${size}`, (st.results[l]?.sweep ?? []).filter(s => s.size === size)]))
+    .filter(([, rows]) => rows.length);
+  if (sw.length) {
+    const SW = Math.max(...sw.map(([label]) => label.length)) + 1;
+    const table = (title, cell) => {
+      L.push('', title);
+      L.push('N'.padEnd(SW) + SWEEP_N.map(n => String(n).padStart(9)).join(''));
+      for (const [label, rows] of sw) L.push(label.padEnd(SW) + SWEEP_N.map(n => { const s = rows.find(s => s.n === n); return (s ? cell(s) : '-').padStart(9); }).join(''));
+    };
+    L.push('', `Face-count sweep: scenes with exactly N faces (80-140 px wide at 1080p, 2/3 of that at 720p) on grey; ${SWEEP_R} runs each (opencv ${SWEEP_R_OPENCV}, 720p and N<=10 only)`);
+    table('face-count sweep: median ms (faces found)', s => `${r0(pct(s.ms, 0.5))}(${pct(s.found, 0.5)})`);
+    table('face-count sweep: max ms', s => String(r0(Math.max(...s.ms))));
   }
   L.push('');
   L.push('Versions: ' + (st.libs.map(l => st.results[l]?.summary).filter(Boolean).join(' | ') || '-'));
@@ -180,13 +275,15 @@ $('copy').onclick = async () => {
 
 $('ver').textContent = 'v' + BENCH_VERSION;
 $('libs').innerHTML = LIBS.map(l => `<label><input type="checkbox" value="${l}" checked> ${l}</label>`).join(' ');
-$('phone').textContent = isPhone ? `Phone detected: OpenCV.js runs only the first ${PHONE_OPENCV_FRAMES} frames.` : '';
+$('phone').textContent = isPhone ? `Phone detected: OpenCV.js runs only the first ${PHONE_OPENCV_FRAMES} frames and sweep scenes up to 5 faces.` : '';
 $('run').onclick = async () => {
   const libs = [...document.querySelectorAll('#libs input:checked')].map(i => i.value);
+  const frames = $('frameset').checked, sweep = $('sweep').checked;
   if (!libs.length) return status('Pick at least one library.');
+  if (!frames && !sweep) return status('Pick the frame set, the sweep or both.');
   $('run').disabled = true;
   status('Reading device info…');
-  save({ libs, queue: [...libs], results: {}, errors: [], started: null, device: await deviceInfo() });
+  save({ libs, queue: [...libs], results: {}, errors: [], started: null, frames, sweep, device: await deviceInfo() });
   next(load());
 };
 
@@ -197,7 +294,7 @@ if (params.get('run') && st && lib === st.queue[0]) {
     st.errors.push(`${lib}: page reloaded during the run (crash or out of memory?) at ${st.at ?? '?'}`);
     st.queue.shift(); st.started = null;
     if (lib === 'yunet') { // retry on the CPU to tell a WebGPU crash from running out of memory
-      st.queue.unshift('yunet@wasm'); st.libs.splice(st.libs.indexOf('yunet') + 1, 0, 'yunet@wasm');
+      st.queue.unshift('yunet?backend=wasm'); st.libs.splice(st.libs.indexOf('yunet') + 1, 0, 'yunet?backend=wasm');
     }
     save(st); next(st);
   } else {

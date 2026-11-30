@@ -19,3 +19,5 @@ Every file here is public domain or CC0, from Wikimedia Commons (licence checked
 | `intersection.jpg` | [Crowded Asian intersection (Unsplash).jpg](https://commons.wikimedia.org/wiki/File:Crowded_Asian_intersection_(Unsplash).jpg) | CC0 | Alex Wong |
 | `cafeteria.jpg` | [Shopping mall cafeteria (Unsplash).jpg](https://commons.wikimedia.org/wiki/File:Shopping_mall_cafeteria_(Unsplash).jpg) | CC0 | Gerry Roarty |
 | `kowloon.jpg` | [Rainy day in a Kowloon alley (Unsplash).jpg](https://commons.wikimedia.org/wiki/File:Rainy_day_in_a_Kowloon_alley_(Unsplash).jpg) | CC0 | Redd Angelo |
+
+`faces/faces.jpg` (with `faces/faces.js`) is derived from the files above, so it carries the same licences: 23 square crops, each a different person's face, cut from `armstrong`, `crew`, `vips`, `platform`, `chinatown`, `shanghai` and `tokyo-00` (the source of each crop is listed in `faces.js`). Faces were found with YuNet; each crop is 1.6x the face box, scaled to 224 px, with an oval fade to grey that hides neighbouring faces. The face-count sweep in `bench.html` places them on a plain background.

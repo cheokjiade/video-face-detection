@@ -15,8 +15,9 @@
 </head>
 <body>
 <h1>Device benchmark <small id="ver">(old version: refresh)</small></h1>
-<p>Runs each face library over the same 39 frames (1280 px wide), twice, one library per page load, and prints a report to copy. Takes a few minutes; keep the screen on. <a href="./">Back to the camera page</a></p>
+<p>Runs each face library over the same 39 frames (1280 px wide), twice, then over scenes with exactly 0 to 20 faces (1280x720 and 1920x1080), one library per page load, and prints a report to copy. Takes a few minutes; keep the screen on. <a href="./">Back to the camera page</a></p>
 <p id="libs"></p>
+<p><label><input type="checkbox" id="frameset" checked> Frame set</label> <label><input type="checkbox" id="sweep" checked> Face-count sweep</label></p>
 <p><button id="run">Run</button> <span id="phone"></span></p>
 <p id="status" aria-live="polite">Ready.</p>
 <div id="out" hidden>

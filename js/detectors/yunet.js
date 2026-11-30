@@ -46,9 +46,22 @@ function sfaceInput(canvas, kps) { // RGB float 0..255, NCHW 112 x 112
   return new ort.Tensor('float32', t, [1, 3, 112, 112]);
 }
 
+// ?maxside=N: shrink frames whose longer side exceeds N before YuNet (iOS WebGPU was killed on a 1280x1920 frame);
+// boxes and landmarks are scaled back, so SFace still aligns from the full-resolution frame.
+const MAX_SIDE = +new URLSearchParams(location.search).get('maxside') || Infinity;
+let small;
 async function detect(canvas, minScore) {
-  const { input, pw, ph } = yunetInput(canvas);
+  const k = Math.min(1, MAX_SIDE / Math.max(canvas.width, canvas.height));
+  let src = canvas;
+  if (k < 1) {
+    small ??= document.createElement('canvas');
+    small.width = Math.round(canvas.width * k); small.height = Math.round(canvas.height * k);
+    small.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0, small.width, small.height);
+    src = small;
+  }
+  const { input, pw, ph } = yunetInput(src);
   const faces = decodeYunet(await run(det, { input }), pw, ph, minScore);
+  if (k < 1) for (const f of faces) { f.box = f.box.map(v => v / k); f.landmarks5 = f.landmarks5.map(([x, y]) => [x / k, y / k]); }
   for (const f of faces) {
     Object.assign(f, headAngle(...f.landmarks5.slice(0, 3)));
     if (f.box[2] >= MIN_DESC_W) f.embedding = (await run(rec, { data: sfaceInput(canvas, f.landmarks5) })).fc1;
@@ -79,5 +92,5 @@ export default {
   detect,
   similarity: cosine, // as FaceRecognizerSF's FR_COSINE
   memory: () => 'n/a (onnxruntime-web reports no buffer stats)',
-  backend: () => ep + (ep === 'wasm' ? ` (${crossOriginIsolated ? 'multi-threaded' : 'single-threaded: page not cross-origin isolated'})` : ''),
+  backend: () => ep + (MAX_SIDE < Infinity ? ` (frames capped to ${MAX_SIDE} px)` : '') + (ep === 'wasm' ? ` (${crossOriginIsolated ? 'multi-threaded' : 'single-threaded: page not cross-origin isolated'})` : ''),
 };
