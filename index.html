@@ -62,6 +62,7 @@ const params = new URLSearchParams(location.search);
 const lib = Object.hasOwn(LIBS, params.get('lib')) ? params.get('lib') : 'human';
 $('lib').value = lib;
 $('lib').onchange = e => { params.set('lib', e.target.value); location.search = params; };
+if (params.has('interval')) $('interval').value = params.get('interval'); // e.g. ?interval=0.1 for a shareable demo link
 
 // Needs HTTPS (GitHub Pages is) or localhost
 async function startCamera(deviceId) {
