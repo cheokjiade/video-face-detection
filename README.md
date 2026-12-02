@@ -4,6 +4,8 @@ A static page (`index.html` plus a few ES modules in `js/`, no build step). It o
 
 **Live demo:** https://cheokjiade.github.io/video-face-detection/
 
+**No camera?** Press **Play sample video**: 27 s of a crowd walking through a door, from the [ChokePoint dataset](samples/README.md) (CC BY-NC 4.0, non-commercial use only). Boxes with tracking IDs appear on the video, each person's best face fills the grid, and the Performance panel shows scan time, scan rate and memory. For the settings used in our tests, open https://cheokjiade.github.io/video-face-detection/?lib=yunet&interval=0.1&minLuma=30 first.
+
 ## How it works
 
 **Structure:** the face library is a plug-in. `index.html` holds the page and the camera, and loads one adapter from `js/detectors/` (only the chosen library is downloaded). `js/pipeline.js` does everything else the same way for every library: matching faces to cards, crop scoring, the log and the Performance panel. `js/tracker.js` is the matching logic. Pick the library with the **Face library** menu or `?lib=human`, `?lib=yunet`, `?lib=mediapipe` or `?lib=opencv` in the URL; changing it reloads the page, so two libraries never share GPU memory. See [Face libraries](#face-libraries) for how they compare.
@@ -219,6 +221,8 @@ These tests use public-domain and CC0 images from Wikimedia Commons, fed to Edge
 | This repository's own code | **No license chosen yet** | Without a LICENSE file, others may view the code but have no right to reuse it. Add MIT (or similar) if you want that. |
 
 MIT and Apache-2.0 both allow commercial use. Their only real requirement is keeping the copyright and license notices.
+
+The sample video (`samples/chokepoint-P2E_S5_C2.mp4`) is **CC BY-NC 4.0**: free for non-commercial use with credit, not for commercial use. Credit and details are in [`samples/README.md`](samples/README.md). Replace it before any commercial use.
 
 ### Model weights (the riskier part)
 

@@ -3,3 +3,4 @@
 *.mov
 *.webm
 *.m4v
+!samples/*.mp4

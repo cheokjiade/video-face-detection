@@ -31,6 +31,7 @@
 <button id="camera" disabled>Start camera</button>
 <select id="cameras" hidden aria-label="Camera"></select>
 <label>Open video file <input id="file" type="file" accept="video/*"></label>
+<button id="sample" title="27 s of people walking through a door, from the ChokePoint dataset (CC BY-NC 4.0, see samples/README.md)">Play sample video</button>
 <button id="export">Export cards</button>
 <label>Scan every <input id="interval" type="number" value="0.5" step="0.1" min="0" style="width:4rem">s (0 = as fast as possible)</label>
 <label>Re-find similarity <input id="threshold" type="number" value="0.8" step="0.05" min="0" max="1" style="width:4rem"></label>
@@ -87,15 +88,16 @@ $('cameras').onchange = e => startCamera(e.target.value);
 
 // A file plays through the same scan loop. The tracker uses wall-clock time, so keep it at 1x speed.
 let source = 'camera';
-$('file').onchange = e => {
-  const file = e.target.files[0]; if (!file) return;
+function playVideo(src, name) {
   video.srcObject?.getTracks().forEach(tr => tr.stop());
-  if (video.src) URL.revokeObjectURL(video.src);
-  video.srcObject = null; video.src = URL.createObjectURL(file);
-  video.muted = true; video.playbackRate = 1; source = file.name;
+  if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
+  video.srcObject = null; video.src = src;
+  video.muted = true; video.playbackRate = 1; source = name;
   video.play().catch(e => log('Video error: ' + e.message));
-  log(`Video: ${file.name}`);
-};
+  log(`Video: ${name}`);
+}
+$('file').onchange = e => { const f = e.target.files[0]; if (f) playVideo(URL.createObjectURL(f), f.name); };
+$('sample').onclick = () => playVideo('samples/chokepoint-P2E_S5_C2.mp4', 'ChokePoint P2E_S5_C2 (sample)');
 video.onended = () => log(`Video ended: ${source}`);
 video.onerror = () => source !== 'camera' && log(`Video error: can't play ${source} in this browser`);
 
