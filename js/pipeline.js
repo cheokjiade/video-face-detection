@@ -1,6 +1,6 @@
 // The pipeline shared by every face library: scan a frame, match faces to cards (js/tracker.js), score and keep crops,
 // draw boxes, write the log and the performance panel. The library comes in as an adapter (see js/detectors/human.js).
-import { match, move, bestMatch, selfCheck as trackerSelfCheck } from './tracker.js';
+import { match, move, unsure, bestMatch, selfCheck as trackerSelfCheck } from './tracker.js';
 
 const $ = id => document.getElementById(id);
 const frame = document.createElement('canvas');
@@ -152,7 +152,7 @@ export const exportCards = (source, lib) =>
 
 function addFace(f, tbox, box, score, now, q) {
   const early = { url: snapshot(box), score, desc: f.embedding, q };
-  const face = { id: ++total, samples: f.embedding ? [f.embedding] : [], score, early, late: null, first: now, count: 1,
+  const face = { id: ++total, samples: f.embedding ? [f.embedding] : [], checked: f.embedding && now, score, early, late: null, first: now, count: 1,
     best: null, backup: null, rejects: {}, sent: null, el: document.createElement('div') };
   move(face, tbox, now);
   face.el.className = 'face';
@@ -230,7 +230,9 @@ async function scan() {
   frame.width = video.videoWidth; frame.height = video.videoHeight;
   frame.getContext('2d').drawImage(video, 0, 0); // freeze the frame so the crop matches the detection
   const t1 = performance.now();
-  const found = await det.detect(frame, +$('detMin').value); // Human: 0.2 found ~2x the faces of 0.5 in crowd tests, at ~2x the time
+  // The third argument lets an adapter skip descriptors for faces the tracker can place by position (yunet.js ?desc=auto).
+  const pick = faces => unsure(faces.map(f => ({ box: tight(f.box) })), known, now, TRACK);
+  const found = await det.detect(frame, +$('detMin').value, pick); // Human: 0.2 found ~2x the faces of 0.5 in crowd tests, at ~2x the time
   const t2 = performance.now();
   // The detector occasionally returns two boxes for one face (seen in the Tokyo walk test), which made a
   // duplicate card. Drop any box whose centre lies inside a higher-scoring box.
@@ -250,6 +252,7 @@ async function scan() {
     const tag = `${Math.round(f.score * 100)}%/s${Math.round(sharp)}`, yaw = Math.round(f.yaw ?? NaN);
     let { card: face, sim, refound, closest } = got[i];
     if (face) {
+      if (f.embedding) face.checked = now; // when the descriptor last confirmed this card (tracker.js unsure)
       face.count++; move(face, tboxes[i], now);
       if (f.embedding && keepsView(sim, face.samples.length)) face.samples.push(f.embedding);
       const slot = now - face.first <= EARLY_MS ? 'early' : 'late';

@@ -7,7 +7,7 @@ import { FACES } from '../bench/media/faces/faces.js';
 
 const BENCH_VERSION = '2026-11-30.3'; // bump when the frames or the measurement change, so reports stay comparable
 // An entry may carry adapter URL options after '?': 'yunet?maxside=1280' is yunet with frames shrunk to 1280 px.
-const LIBS = ['human', 'yunet', 'yunet?maxside=1280', 'mediapipe', 'opencv'];
+const LIBS = ['human', 'yunet', 'yunet?maxside=1280', 'yunet?desc=off', 'mediapipe', 'opencv'];
 const TOKYO = Array.from({ length: 25 }, (_, i) => `tokyo-${String(i).padStart(2, '0')}`); // consecutive, 0.2 s apart
 const STILLS = ['armstrong', 'shanghai', 'crew', 'chinatown', 'cafeteria', 'kowloon', 'crosswalk', 'platform', 'quebec',
   'vips', 'yenching', 'fudan', 'intersection', 'artemis']; // unrelated photos, 1 face to dense crowds
